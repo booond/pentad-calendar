@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from .storage import Store
 from .range_queue import RangeQueue
-from .ics import events_from_ics
+from .ics import ComponentCache, events_from_components
 
 ROOT=Path(__file__).parent
 LIMIT=2*1024*1024
@@ -31,6 +31,7 @@ class Native(QObject):
         super().__init__()
         self.store=store or Store()
         self.range_queue=RangeQueue(self._range_result)
+        self.components=ComponentCache()
         self.sources={}
         self.serial=0
         self.l10n=json.loads((ROOT/"ui/uk.json").read_text()) if QLocale.system().name().startswith("uk") else {}
@@ -88,7 +89,7 @@ class Native(QObject):
             try:
                 lo,hi=(datetime.fromisoformat(x.replace("Z","+00:00")) for x in (start,end))
                 if not text or not 0 < (hi-lo).total_seconds() < 94*86400: raise ValueError
-                result={"ok":True,"events":events_from_ics(text,lo,hi,local_zone())}
+                result={"ok":True,"events":events_from_components(self.components.get(source,text),lo,hi,local_zone())}
             except (ValueError,OverflowError,TypeError):
                 result={"ok":False}
             return result
@@ -111,6 +112,7 @@ class Native(QObject):
 
     def shutdown(self):
         self.range_queue.shutdown()
+        self.components.clear()
 
 def make_window(app, *, initial_date="", ics=None, store=None):
     engine=QQmlApplicationEngine()

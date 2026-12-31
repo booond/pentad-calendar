@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import sys
+from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 
 
@@ -306,11 +308,117 @@ def links_of(props) -> list[str]:
     return found
 
 
+class ComponentCache:
+    """Bounded, in-memory lexical data for immutable local calendar sources.
+
+    Date interpretation and occurrence expansion still run with the current
+    local timezone for every requested window. The serial reader owns this cache.
+    """
+    def __init__(self, budget=8 * 1024 * 1024, limit=16):
+        self.budget = budget
+        self.limit = limit
+        self.entries = OrderedDict()
+        self.estimates = OrderedDict()
+        self.bytes = 0
+        self.access = 0
+
+    def _evictions(self, size):
+        if size > self.budget or self.limit <= 0:
+            return None
+        available = self.budget - self.bytes
+        count = len(self.entries)
+        remove = []
+        for source, (_, _, charge, last) in self.entries.items():
+            if size <= available and count < self.limit:
+                break
+            # The reader visits as many as sixteen sources on each refresh.
+            # Do not displace a resident seen in that recent working set just
+            # to admit the next source in a cyclic scan.
+            if self.access - last <= self.limit:
+                return None
+            available += charge
+            count -= 1
+            remove.append(source)
+        return remove if size <= available and count < self.limit else None
+
+    def get(self, source, text):
+        self.access += 1
+        entry = self.entries.get(source)
+        if entry is not None:
+            old_text, parsed, size, _ = entry
+            if old_text == text:
+                self.entries[source] = (old_text, parsed, size, self.access)
+                self.entries.move_to_end(source)
+                return parsed
+            self.bytes -= size
+            del self.entries[source]
+        parsed = components(unfold(text), "VEVENT")
+        if self.limit <= 0 or self.budget <= 0:
+            return parsed
+        # A previous estimate may reject admission cheaply. It can never
+        # authorize admission: charge the actual new tree before retaining it.
+        fingerprint = (len(text), hash(text))
+        estimate = self.estimates.get(source)
+        if estimate is None or estimate[0] != fingerprint:
+            # First sighting is only a bounded marker. Do not retain or charge
+            # a lexical tree when someone opens a source for the first time.
+            self.estimates[source] = (fingerprint, None)
+            self.estimates.move_to_end(source)
+            if len(self.estimates) > self.limit:
+                self.estimates.popitem(last=False)
+            return parsed
+        self.estimates.move_to_end(source)
+        if estimate[1] is not None and self._evictions(estimate[1]) is None:
+            return parsed
+        size = self._size((text, parsed))
+        self.estimates[source] = (fingerprint, size)
+        self.estimates.move_to_end(source)
+        if len(self.estimates) > self.limit:
+            self.estimates.popitem(last=False)
+        remove = self._evictions(size)
+        if remove is None:
+            return parsed
+        for key in remove:
+            _, _, removed, _ = self.entries.pop(key)
+            self.bytes -= removed
+        self.entries[source] = (text, parsed, size, self.access)
+        self.bytes += size
+        return parsed
+
+    def _size(self, value):
+        # Account for the Python containers and strings retained by an entry.
+        # This is a conservative per-entry heap estimate, not process RSS.
+        # Parser trees are acyclic. Count shared references more than once
+        # instead of allocating a large visited set while admitting a source.
+        pending, size = [value], 0
+        while pending:
+            item = pending.pop()
+            size += sys.getsizeof(item)
+            if size > self.budget:
+                break
+            if isinstance(item, dict):
+                pending.extend(item.keys())
+                pending.extend(item.values())
+            elif isinstance(item, (list, tuple)):
+                pending.extend(item)
+        return size
+
+    def clear(self):
+        self.entries.clear()
+        self.estimates.clear()
+        self.bytes = 0
+        self.access = 0
+
+
 def events_from_ics(text: str, start: datetime, end: datetime, local=None) -> list[dict]:
+    return events_from_components(components(unfold(text), "VEVENT"), start, end, local)
+
+
+def events_from_components(prepared, start: datetime, end: datetime, local=None) -> list[dict]:
     local = local or datetime.now().astimezone().tzinfo
     events, overrides = [], {}
     parsed = []
-    for component in components(unfold(text), "VEVENT"):
+    for component in prepared:
         props = component["props"]
         try:
             params, value = first(props, "DTSTART")
