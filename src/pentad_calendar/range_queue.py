@@ -56,10 +56,14 @@ class RangeQueue:
             if current:
                 self._deliver(token, result)
 
-    def shutdown(self):
-        """Discard the backlog and wait only for the already-running reader."""
+    def stop(self):
+        """Stop admissions and cancel all queued work without waiting."""
         with self._lock:
             self._closed = True
             self._pending.clear()
             self._active_cancelled = True
+
+    def shutdown(self):
+        """Discard the backlog and wait only for the already-running reader."""
+        self.stop()
         self._pool.shutdown(wait=True, cancel_futures=True)

@@ -5,7 +5,7 @@ from datetime import date, datetime
 from pathlib import Path
 import json, os, sys
 from zoneinfo import ZoneInfo
-from PySide6.QtCore import QObject, QUrl, QLocale, Signal, Slot
+from PySide6.QtCore import QObject, QUrl, QLocale, Signal, Slot, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from PySide6.QtQml import QQmlApplicationEngine
@@ -27,10 +27,15 @@ def local_zone():
 
 class Native(QObject):
     sourceRead = Signal(str,str)
+    sourceOpened = Signal(str,str)
+    _importFinished = Signal(str,object)
     def __init__(self, store=None):
         super().__init__()
         self.store=store or Store()
         self.range_queue=RangeQueue(self._range_result)
+        self.import_queue=RangeQueue(self._import_result)
+        self._importFinished.connect(self._finish_import, Qt.ConnectionType.QueuedConnection)
+        self.imports=set()
         self.components=ComponentCache()
         self.sources={}
         self.serial=0
@@ -60,25 +65,50 @@ class Native(QObject):
 
     @Slot(QUrl,result=str)
     def openFile(self,url):
+        if not url.isLocalFile() or len(self.sources)+len(self.imports)>=16:
+            return ""
+        path=Path(url.toLocalFile())
+        if path.suffix.lower()!=".ics":
+            return ""
+        self.serial+=1
+        token=str(self.serial)
+        self.imports.add(token)
+        def read():
+            try:
+                if not path.is_file():
+                    raise ValueError
+                with path.open("rb") as f:
+                    data=f.read(LIMIT+1)
+                if len(data)>LIMIT:
+                    raise ValueError
+                text=data.decode("utf-8-sig")
+                if not text.lstrip().upper().startswith("BEGIN:VCALENDAR"):
+                    raise ValueError
+                return {"ok":True,"text":text,"label":path.name}
+            except (ValueError,OSError):
+                return {"ok":False}
+        if not self.import_queue.submit(token,read):
+            self.imports.discard(token)
+            return ""
+        return token
+
+    def _import_result(self,token,result):
         try:
-            if not url.isLocalFile():
-                raise ValueError
-            path=Path(url.toLocalFile())
-            if not path.is_file() or path.suffix.lower()!=".ics" or len(self.sources)>=16:
-                raise ValueError
-            with path.open("rb") as f:
-                data=f.read(LIMIT+1)
-            if len(data)>LIMIT:
-                raise ValueError
-            text=data.decode("utf-8-sig")
-            if not text.lstrip().upper().startswith("BEGIN:VCALENDAR"):
-                raise ValueError
-            self.serial+=1
-            id_=f"ics-{self.serial}"
-            self.sources[id_]=text
-            return json.dumps({"id":id_,"label":path.name})
-        except (ValueError,OSError):
-            return "{}"
+            self._importFinished.emit(token,result)
+        except RuntimeError:
+            pass  # Qt object already destroyed
+
+    @Slot(str,object)
+    def _finish_import(self,token,result):
+        if token not in self.imports:
+            return
+        self.imports.remove(token)
+        meta={}
+        if result.get("ok"):
+            id_=f"ics-{token}"
+            self.sources[id_]=result["text"]
+            meta={"id":id_,"label":result["label"]}
+        self.sourceOpened.emit(token,json.dumps(meta))
 
     @Slot(str,str,str,result=str)
     def readFileRange(self,source,start,end):
@@ -111,6 +141,10 @@ class Native(QObject):
         self.range_queue.cancel(token)
 
     def shutdown(self):
+        self.imports.clear()
+        self.import_queue.stop()
+        self.range_queue.stop()
+        self.import_queue.shutdown()
         self.range_queue.shutdown()
         self.components.clear()
 

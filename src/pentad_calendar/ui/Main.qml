@@ -19,6 +19,7 @@ ApplicationWindow {
     color: Theme.tokens.surface
     property date now: new Date()
     property var waiters: ({})
+    property var openingFiles: ({})
     property var focusSession: F.idleSession()
     property string status: ""
     property var alarmFired: []
@@ -51,8 +52,15 @@ ApplicationWindow {
         onCalendarAppOpenChanged:if(!calendarAppOpen)win.close()
     }
     function addFile(url) {
-        const meta=JSON.parse(platformBridge.openFile(url))
-        if(!meta.id){status=t("Could not open this iCalendar file."); return}
+        const token=platformBridge.openFile(url)
+        if(!token){status=t("Could not open this iCalendar file.");return}
+        openingFiles=Object.assign({},openingFiles,{[token]:true})
+    }
+    function finishOpen(token,raw) {
+        if(!openingFiles[token])return
+        const next=Object.assign({},openingFiles);delete next[token];openingFiles=next
+        const meta=JSON.parse(raw)
+        if(!meta.id){status=t("Could not open this iCalendar file.");return}
         const source={id:meta.id,label:meta.label,color:Alarms.palette[org.calendarSources.length%Alarms.palette.length],
             read:(range,cancel)=>new Promise((resolve,reject)=>{
                 if(cancel.cancelled){reject(new Error("cancelled"));return}
@@ -68,6 +76,7 @@ ApplicationWindow {
     }
     Connections {
         target:win.platformBridge
+        function onSourceOpened(token,raw){win.finishOpen(token,raw)}
         function onSourceRead(id,raw){
             const entry=win.waiters[id];if(!entry)return
             delete win.waiters[id];entry.removeCancel();const r=JSON.parse(raw)
@@ -88,8 +97,9 @@ ApplicationWindow {
             onFocusRequested:win.focusAction();onOpenSourceRequested:fileDialog.open()
         }
         PentadButton {
-            Layout.fillWidth:true;visible:win.status!=="" || org.persistenceDisabled
-            text:org.persistenceDisabled?win.t("Calendar data could not be opened. Editing is disabled."):win.status
+            Layout.fillWidth:true;visible:win.status!=="" || org.persistenceDisabled || Object.keys(win.openingFiles).length>0
+            text:org.persistenceDisabled?win.t("Calendar data could not be opened. Editing is disabled."):win.status || win.t("Reading files")
+            requestedEnabled:win.status!=="" || org.persistenceDisabled
             onClicked:win.status=""; variant:"quiet"
         }
     }
