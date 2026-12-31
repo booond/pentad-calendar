@@ -29,12 +29,26 @@ ApplicationWindow {
     }
     Component.onCompleted: applyScheme()
     Connections {target:Application.styleHints; function onColorSchemeChanged() {win.applyScheme()}}
-    readonly property var reminderPlan: Alarms.localReminderPlan(org.document.localEvents,Org.dayKey(now))
+    // The alarm plan covers civil days, not the second-by-second Focus clock.
+    // Include the zone identity (not just the offset) so travel within the same day
+    // cannot reuse a plan made with different recurrence rules.
+    property string clockZone: platformBridge.clockZone()
+    readonly property string reminderContext: Org.dayKey(now) + "|" + (clockZone || now.getTime())
+    readonly property var reminderPlan: Alarms.localReminderPlan(org.document.localEvents,reminderContext.split("|")[0])
+    function refreshClock(ts) {
+        const zone = platformBridge.clockZone()
+        if (!zone || zone !== clockZone) {
+            // QV4 caches local time conversion data; refresh it before rebuilding.
+            Date.timeZoneUpdated()
+            clockZone = zone
+        }
+        now = new Date(ts)
+    }
     function t(source,params) {
         return platformBridge.label(source).replace(/\{(\w+)\}/g,(m,k)=>params && params[k]!==undefined?String(params[k]):m)
     }
-    function advance() {
-        const ts=Date.now(); now=new Date(ts)
+    function advance(ts=Date.now()) {
+        refreshClock(ts)
         const next=F.advance(focusSession,ts)
         if(next.ended) {status=t(next.ended==="focus"?"Focus session done":"Break is over"); platformBridge.alert(t("Pentad Calendar"),status)}
         if(next.session!==focusSession)focusSession=next.session
@@ -85,7 +99,7 @@ ApplicationWindow {
     }
     function focusAction() {
         win.focusSession=win.focusSession.phase==="idle"?F.startFocus(25,5,Date.now()):F.idleSession()
-        win.now=new Date()
+        win.refreshClock(Date.now())
     }
     FileDialog {id:fileDialog;title:win.t("Open .ics file…");nameFilters:["iCalendar (*.ics)"];onAccepted:win.addFile(selectedFile)}
     ColumnLayout {

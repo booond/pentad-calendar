@@ -5,7 +5,7 @@ from datetime import date, datetime
 from pathlib import Path
 import json, os, sys
 from zoneinfo import ZoneInfo
-from PySide6.QtCore import QObject, QUrl, QLocale, Signal, Slot, Qt
+from PySide6.QtCore import QObject, QUrl, QLocale, QDateTime, QTimeZone, Signal, Slot, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from PySide6.QtQml import QQmlApplicationEngine
@@ -57,6 +57,13 @@ class Native(QObject):
     @Slot(str,str,result=str)
     def commit(self, revision, raw):
         return json.dumps(self.store.save(revision,raw))
+
+    @Slot(result=str)
+    def clockZone(self):
+        # Zone IDs distinguish regions with the same current offset but different
+        # future DST rules. An unknown ID disables the reminder plan cache.
+        zone = bytes(QTimeZone.systemTimeZoneId()).decode("utf-8", errors="replace")
+        return f"{zone}:{QDateTime.currentDateTime().offsetFromUtc()}" if zone else ""
 
     @Slot(str,str)
     def alert(self, title, body):
