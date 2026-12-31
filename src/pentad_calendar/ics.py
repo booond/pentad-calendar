@@ -5,6 +5,7 @@ import re
 import sys
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
+from itertools import chain
 
 
 try:
@@ -306,11 +307,15 @@ def links_of(props) -> list[str]:
     """Https links an event carries: its URL and conference fields first, then those in DESCRIPTION.
     Which of them is a meeting is the bar's call (logic/meetings.mjs)."""
     found: list[str] = []
-    texts = [value for key, _, value in props if key in LINK_FIELDS and value]
-    texts += [unescape(value) for key, _, value in props if key == "DESCRIPTION" and value]
+    # Only scan fields until enough distinct links were found. In particular,
+    # do not allocate every regex match or unescape later descriptions eagerly.
+    texts = chain(
+        (value for key, _, value in props if key in LINK_FIELDS and value),
+        (unescape(value) for key, _, value in props if key == "DESCRIPTION" and value),
+    )
     for text in texts:
-        for link in LINK_PATTERN.findall(text):
-            link = link.rstrip(".,;:!?")[:500]
+        for match in LINK_PATTERN.finditer(text):
+            link = match.group().rstrip(".,;:!?")[:500]
             if link not in found:
                 found.append(link)
             if len(found) >= MAX_LINKS:
@@ -450,10 +455,8 @@ def events_from_components(prepared, start: datetime, end: datetime, local=None)
         recurrence_params, recurrence = first(props, "RECURRENCE-ID")
         item = {
             "uid": uid or "", "begin": begin, "length": length,
-            "title": unescape(first(props, "SUMMARY")[1] or "").strip()[:300],
-            "location": unescape(first(props, "LOCATION")[1] or "").strip()[:300],
+            "props": props,  # presentation fields are read only for a visible occurrence
             "alarms": alarms_of(component), "rrule": first(props, "RRULE")[1],
-            "links": links_of(props),
             "cancelled": (status or "").upper() == "CANCELLED",
             "exdates": set(),
         }
@@ -479,6 +482,7 @@ def events_from_components(prepared, start: datetime, end: datetime, local=None)
         except (ValueError, TypeError, OverflowError):
             starts = [begin]  # a rule that cannot be read leaves the event itself
         replaced = overrides.get(item["uid"], set()) if item["rrule"] else set()
+        metadata = None
         for moment in starts:
             key = iso(moment, local)
             if key in item["exdates"] or key in replaced or item["cancelled"]:
@@ -489,9 +493,14 @@ def events_from_components(prepared, start: datetime, end: datetime, local=None)
                 continue
             if all_day and finish <= moment:
                 finish = moment + timedelta(days=1)
-            events.append({"uid": item["uid"], "title": item["title"] or "(untitled)", "location": item["location"],
+            if metadata is None:
+                props = item["props"]
+                metadata = (unescape(first(props, "SUMMARY")[1] or "").strip()[:300] or "(untitled)",
+                            unescape(first(props, "LOCATION")[1] or "").strip()[:300], links_of(props))
+            title, location, links = metadata
+            events.append({"uid": item["uid"], "title": title, "location": location,
                            "start": iso(moment, local), "end": iso(finish, local), "allDay": all_day,
-                           "alarms": item["alarms"], "links": item["links"]})
+                           "alarms": item["alarms"], "links": links})
             if len(events) >= MAX_INSTANCES:
                 return events
     return events
