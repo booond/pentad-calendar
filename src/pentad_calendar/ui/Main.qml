@@ -55,9 +55,14 @@ ApplicationWindow {
         if(!meta.id){status=t("Could not open this iCalendar file."); return}
         const source={id:meta.id,label:meta.label,color:Alarms.palette[org.calendarSources.length%Alarms.palette.length],
             read:(range,cancel)=>new Promise((resolve,reject)=>{
+                if(cancel.cancelled){reject(new Error("cancelled"));return}
                 const id=platformBridge.readFileRange(meta.id,range.start.toISOString(),range.end.toISOString())
-                waiters[id]={resolve,reject}
-                cancel.onCancel(()=>{delete waiters[id];reject(new Error("cancelled"))})
+                if(!id){reject(new Error("read"));return}
+                const removeCancel=cancel.onCancel(()=>{
+                    platformBridge.cancelFileRange(id)
+                    delete waiters[id];reject(new Error("cancelled"))
+                })
+                waiters[id]={resolve,reject,removeCancel}
             })}
         org.calendarSources=org.calendarSources.concat([source])
     }
@@ -65,7 +70,7 @@ ApplicationWindow {
         target:win.platformBridge
         function onSourceRead(id,raw){
             const entry=win.waiters[id];if(!entry)return
-            delete win.waiters[id];const r=JSON.parse(raw)
+            delete win.waiters[id];entry.removeCancel();const r=JSON.parse(raw)
             if(r.ok)entry.resolve(r.events);else entry.reject(new Error("read"))
         }
     }

@@ -4,13 +4,13 @@ import argparse
 from datetime import date, datetime
 from pathlib import Path
 import json, os, sys
-from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 from PySide6.QtCore import QObject, QUrl, QLocale, Signal, Slot
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from .storage import Store
+from .range_queue import RangeQueue
 from .ics import events_from_ics
 
 ROOT=Path(__file__).parent
@@ -30,7 +30,7 @@ class Native(QObject):
     def __init__(self, store=None):
         super().__init__()
         self.store=store or Store()
-        self.pool=ThreadPoolExecutor(1)
+        self.range_queue=RangeQueue(self._range_result)
         self.sources={}
         self.serial=0
         self.l10n=json.loads((ROOT/"ui/uk.json").read_text()) if QLocale.system().name().startswith("uk") else {}
@@ -91,9 +91,26 @@ class Native(QObject):
                 result={"ok":True,"events":events_from_ics(text,lo,hi,local_zone())}
             except (ValueError,OverflowError,TypeError):
                 result={"ok":False}
-            self.sourceRead.emit(token,json.dumps(result,ensure_ascii=False))
-        self.pool.submit(parse)
-        return token
+            return result
+        return token if self.range_queue.submit(token,parse) else ""
+
+    def _range_result(self,token,result):
+        try:
+            raw=json.dumps(result,ensure_ascii=False)
+        except (TypeError,ValueError):
+            raw='{"ok":false}'
+        try:
+            self.sourceRead.emit(token,raw)
+        except RuntimeError:
+            # The Qt receiver may already have been destroyed during shutdown.
+            pass
+
+    @Slot(str)
+    def cancelFileRange(self,token):
+        self.range_queue.cancel(token)
+
+    def shutdown(self):
+        self.range_queue.shutdown()
 
 def make_window(app, *, initial_date="", ics=None, store=None):
     engine=QQmlApplicationEngine()
@@ -116,6 +133,6 @@ def main(argv=None):
     app.setDesktopFileName("org.pentad.Calendar.Standalone")
     engine,native=make_window(app,initial_date=args.date.isoformat() if args.date else "",ics=args.ics)
     try: return app.exec()
-    finally: native.pool.shutdown(wait=True,cancel_futures=True)
+    finally: native.shutdown()
 
 if __name__=="__main__": raise SystemExit(main())

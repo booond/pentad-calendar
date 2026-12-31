@@ -91,5 +91,5 @@ def main():
         win.focusAction(); assert win.property("focusSession").toVariant()["phase"]=="idle"
         print("reopen: persisted edit, real GUI delete, month/week/agenda hotkeys, search focus, read-only ICS, focus start/stop")
     assert not warnings,warnings
-    win.close();bridge.pool.shutdown(wait=True);print("Qt warnings: 0")
+    win.close();bridge.shutdown();print("Qt warnings: 0")
 if __name__=="__main__":main()
