@@ -89,11 +89,21 @@ def parse_value(params: dict, value: str, local):
     """A DATE as date, a DATE-TIME as an aware datetime (floating times are local)."""
     value = value.strip()
     if params.get("VALUE") == "DATE" or re.fullmatch(r"\d{8}", value):
-        return datetime.strptime(value[:8], "%Y%m%d").date()
+        raw = value[:8]
+        if len(raw) == 8 and raw.isascii() and raw.isdigit():
+            return date(int(raw[:4]), int(raw[4:6]), int(raw[6:8]))
+        return datetime.strptime(raw, "%Y%m%d").date()
     match = re.fullmatch(r"(\d{8}T\d{6})(Z?)", value)
     if not match:
         raise ValueError(value)
-    moment = datetime.strptime(match.group(1), "%Y%m%dT%H%M%S")
+    raw = match.group(1)
+    # The grammar above already validates the fixed-width ASCII form.
+    # Construct it directly; preserve strptime for non-ASCII digits.
+    if raw.isascii():
+        moment = datetime(int(raw[:4]), int(raw[4:6]), int(raw[6:8]),
+                          int(raw[9:11]), int(raw[11:13]), int(raw[13:15]))
+    else:
+        moment = datetime.strptime(raw, "%Y%m%dT%H%M%S")
     if match.group(2):
         return moment.replace(tzinfo=timezone.utc)
     return moment.replace(tzinfo=zone(params.get("TZID"), local))
