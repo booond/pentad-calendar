@@ -219,7 +219,16 @@ def expand(start, rule: str, until_limit, local, since=None) -> list:
                 seen = sum(day >= start.weekday() for day in days) + (step - 1) * len(days)
         if step and count is not None and seen >= count:
             return []
-    last_step = step + 50000
+    if (since is not None and since.tzinfo is not None and count is None
+            and freq in ("MONTHLY", "YEARLY") and (is_date or start.tzinfo is not None)):
+        # Without COUNT, whole earlier calendar periods cannot affect the result.
+        # Keep the first intersecting period, in the event's own timezone.
+        viewing_day = since.astimezone(local if is_date else start.tzinfo).date()
+        months = (viewing_day.year - start.year) * 12 + viewing_day.month - start.month
+        period = interval * (12 if freq == "YEARLY" else 1)
+        step = max(0, months // period)
+    # Preserve the existing absolute monthly/yearly scan horizon.
+    last_step = 50000 if freq in ("MONTHLY", "YEARLY") else step + 50000
     while len(results) < MAX_INSTANCES and step < last_step:
         if freq == "DAILY":
             moment = start + timedelta(days=step * interval)
