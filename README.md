@@ -9,6 +9,6 @@ Local data is separate from shell data: `$XDG_DATA_HOME/pentad-calendar/organize
 
 
 ## Verification
-Install in an isolated virtual environment, then run `node --test tests/*.test.mjs`, `python -m unittest discover -s tests -p 'test_*.py'` and `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python tests/desktop_flow.py`. The latter runs two independent processes against a temporary XDG directory. Drop the offscreen setting for a real desktop.
+Install in an isolated virtual environment, then run `node --test tests/*.test.mjs`, `python -m unittest discover -s tests -p 'test_*.py'` and `QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python tests/desktop_flow.py`. The latter runs three independent processes against a temporary XDG directory, including an editor check at the minimum 420×400 window size. Drop the offscreen setting for a real desktop.
 
 Validated on a Linux x86_64 runner with Python 3.12 and Qt/PySide6 Essentials 6.12.1. The Qt offscreen test drives real QML editor controls and hotkeys; it is **not** a GNOME, Plasma, Hyprland or Niri Wayland session. A clean packaged application is also tested away from the source checkout. No existing host settings are modified. A compositor/desktop compatibility matrix and distro package publication are follow-ups, not claims made by these tests.
